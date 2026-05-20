@@ -1,0 +1,1047 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0a0f1e">
+<title>Flock Watch · ALPR Camera Map</title>
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+
+<style>
+  :root {
+    --bg:       #0a0f1e;
+    --surface:  #111827;
+    --border:   #1e2d45;
+    --accent:   #f97316;
+    --accent2:  #ef4444;
+    --gps:      #22d3ee;
+    --text:     #e2e8f0;
+    --muted:    #64748b;
+    --safe:     #22c55e;
+    --warn:     #eab308;
+    --danger:   #ef4444;
+    --radius:   14px;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    height: 100%; width: 100%;
+    background: var(--bg);
+    font-family: -apple-system, 'SF Pro Text', sans-serif;
+    color: var(--text);
+    overflow: hidden;
+  }
+
+  /* ── MAP ── */
+  #map {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+  }
+
+  /* dark map tiles overlay */
+  .leaflet-tile { filter: brightness(0.85) saturate(0.7) hue-rotate(195deg); }
+
+  /* ── TOP HUD ── */
+  #hud-top {
+    position: fixed;
+    top: env(safe-area-inset-top, 16px);
+    left: 0; right: 0;
+    z-index: 100;
+    padding: 12px 16px 0;
+    pointer-events: none;
+  }
+
+  #title-bar {
+    background: rgba(10,15,30,0.88);
+    backdrop-filter: blur(20px) saturate(1.4);
+    -webkit-backdrop-filter: blur(20px) saturate(1.4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    pointer-events: auto;
+  }
+
+  .logo-icon {
+    width: 36px; height: 36px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+    box-shadow: 0 0 16px rgba(249,115,22,0.4);
+  }
+
+  .title-text { flex: 1; }
+  .title-text h1 {
+    font-size: 15px; font-weight: 700; letter-spacing: 0.5px;
+    color: var(--text);
+  }
+  .title-text p {
+    font-size: 11px; color: var(--muted); margin-top: 1px;
+  }
+
+  #status-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted);
+    box-shadow: 0 0 6px var(--muted);
+    transition: all 0.4s;
+    flex-shrink: 0;
+  }
+  #status-dot.active { background: var(--safe); box-shadow: 0 0 10px var(--safe); animation: pulse-dot 2s infinite; }
+  #status-dot.loading { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+  #status-dot.error { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* ── STATS BAR ── */
+  #stats-bar {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 16px) + 82px);
+    left: 0; right: 0;
+    z-index: 100;
+    padding: 0 16px;
+    pointer-events: none;
+  }
+
+  .stats-row {
+    display: flex; gap: 8px;
+    pointer-events: auto;
+  }
+
+  .stat-chip {
+    flex: 1;
+    background: rgba(10,15,30,0.82);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+    text-align: center;
+  }
+  .stat-chip .val {
+    font-size: 17px; font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+    line-height: 1.1;
+  }
+  .stat-chip .lbl {
+    font-size: 9px; color: var(--muted); text-transform: uppercase;
+    letter-spacing: 0.6px; margin-top: 1px;
+  }
+  .stat-chip.nearby .val { color: var(--warn); }
+  .stat-chip.speed .val  { color: var(--gps); }
+
+  /* ── PROXIMITY ALERT ── */
+  #proximity-alert {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 16px) + 142px);
+    left: 16px; right: 16px;
+    z-index: 101;
+    background: rgba(234,179,8,0.15);
+    border: 1px solid rgba(234,179,8,0.5);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    display: none;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    animation: slide-in 0.3s ease;
+  }
+
+  #proximity-alert.danger {
+    background: rgba(239,68,68,0.18);
+    border-color: rgba(239,68,68,0.6);
+  }
+
+  #proximity-alert.show { display: flex; align-items: center; gap: 10px; }
+
+  .alert-icon { font-size: 20px; flex-shrink: 0; }
+  .alert-text { flex: 1; }
+  .alert-text strong { font-size: 13px; font-weight: 600; display: block; }
+  .alert-text span   { font-size: 11px; color: var(--muted); }
+
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateY(-8px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  /* ── CONTROLS (bottom) ── */
+  #controls {
+    position: fixed;
+    bottom: env(safe-area-inset-bottom, 16px);
+    left: 0; right: 0;
+    z-index: 100;
+    padding: 0 16px 16px;
+  }
+
+  .controls-row {
+    display: flex; gap: 10px; align-items: flex-end;
+  }
+
+  .ctrl-btn {
+    flex: 1;
+    background: rgba(10,15,30,0.88);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    color: var(--text);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    transition: all 0.2s;
+    -webkit-user-select: none;
+  }
+
+  .ctrl-btn .icon { font-size: 22px; }
+  .ctrl-btn:active { transform: scale(0.94); opacity: 0.8; }
+
+  .ctrl-btn.primary {
+    background: linear-gradient(135deg, var(--accent), #dc2626);
+    border-color: transparent;
+    box-shadow: 0 4px 20px rgba(249,115,22,0.35);
+    flex: 1.6;
+  }
+  .ctrl-btn.primary.tracking {
+    background: linear-gradient(135deg, var(--gps), #0ea5e9);
+    box-shadow: 0 4px 20px rgba(34,211,238,0.35);
+  }
+
+  .ctrl-btn.active {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* ── CAMERA PANEL (slide up) ── */
+  #camera-panel {
+    position: fixed;
+    bottom: 0; left: 0; right: 0;
+    z-index: 200;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    border-radius: 20px 20px 0 0;
+    padding: 0 20px calc(env(safe-area-inset-bottom, 24px) + 20px);
+    transform: translateY(100%);
+    transition: transform 0.38s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  #camera-panel.open { transform: translateY(0); }
+
+  .panel-handle {
+    width: 36px; height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    margin: 12px auto 16px;
+  }
+
+  .panel-header {
+    display: flex; align-items: center; gap: 12px; margin-bottom: 16px;
+  }
+
+  .cam-icon-lg {
+    width: 44px; height: 44px;
+    background: rgba(249,115,22,0.15);
+    border: 1px solid rgba(249,115,22,0.35);
+    border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px;
+  }
+
+  .panel-title { font-size: 17px; font-weight: 700; }
+  .panel-subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .panel-close {
+    margin-left: auto;
+    width: 30px; height: 30px;
+    background: var(--border);
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .detail-row {
+    display: flex; gap: 10px; margin-bottom: 10px;
+  }
+
+  .detail-chip {
+    flex: 1;
+    background: rgba(255,255,255,0.04);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+  }
+  .detail-chip .d-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .detail-chip .d-value { font-size: 14px; font-weight: 600; margin-top: 2px; }
+
+  /* ── INFO PANEL (slide up) ── */
+  #info-panel {
+    position: fixed;
+    bottom: 0; left: 0; right: 0;
+    z-index: 200;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    border-radius: 20px 20px 0 0;
+    padding: 0 20px calc(env(safe-area-inset-bottom, 24px) + 20px);
+    transform: translateY(100%);
+    transition: transform 0.38s cubic-bezier(0.32, 0.72, 0, 1);
+    max-height: 70vh;
+    overflow-y: auto;
+  }
+  #info-panel.open { transform: translateY(0); }
+
+  .info-section { margin-bottom: 20px; }
+  .info-section h3 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 8px; }
+  .info-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 0; border-bottom: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .info-row:last-child { border-bottom: none; }
+  .info-row .ikey { color: var(--muted); }
+  .info-row .ival { font-weight: 600; }
+
+  /* ── LOADING OVERLAY ── */
+  #loading {
+    position: fixed; inset: 0; z-index: 500;
+    background: var(--bg);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 20px;
+    transition: opacity 0.5s;
+  }
+  #loading.hidden { opacity: 0; pointer-events: none; }
+
+  .spinner {
+    width: 48px; height: 48px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .loading-title { font-size: 20px; font-weight: 700; }
+  .loading-sub { font-size: 13px; color: var(--muted); text-align: center; max-width: 260px; }
+
+  /* ── LEAFLET OVERRIDES ── */
+  .leaflet-control-zoom { display: none; }
+  .leaflet-control-attribution {
+    background: rgba(10,15,30,0.7) !important;
+    color: var(--muted) !important;
+    font-size: 9px !important;
+  }
+  .leaflet-control-attribution a { color: var(--muted) !important; }
+
+  /* Custom marker styles */
+  .flock-marker {
+    width: 28px; height: 28px;
+    background: rgba(249,115,22,0.2);
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px;
+    box-shadow: 0 0 12px rgba(249,115,22,0.4);
+    transition: transform 0.2s;
+  }
+  .flock-marker.near {
+    background: rgba(239,68,68,0.25);
+    border-color: var(--danger);
+    box-shadow: 0 0 16px rgba(239,68,68,0.5);
+    animation: cam-pulse 1.5s infinite;
+  }
+
+  @keyframes cam-pulse {
+    0%, 100% { box-shadow: 0 0 10px rgba(239,68,68,0.4); }
+    50% { box-shadow: 0 0 22px rgba(239,68,68,0.8); }
+  }
+
+  .gps-marker-inner {
+    width: 16px; height: 16px;
+    background: var(--gps);
+    border-radius: 50%;
+    border: 3px solid white;
+    box-shadow: 0 0 20px rgba(34,211,238,0.6);
+    animation: gps-pulse 2s infinite;
+  }
+
+  @keyframes gps-pulse {
+    0%, 100% { box-shadow: 0 0 10px rgba(34,211,238,0.5); }
+    50% { box-shadow: 0 0 25px rgba(34,211,238,0.9); }
+  }
+
+  /* Popup */
+  .leaflet-popup-content-wrapper {
+    background: var(--surface) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.5) !important;
+    color: var(--text) !important;
+  }
+  .leaflet-popup-tip { background: var(--surface) !important; }
+  .leaflet-popup-content { margin: 12px 14px !important; font-size: 13px !important; }
+  .popup-title { font-weight: 700; font-size: 14px; margin-bottom: 4px; color: var(--accent); }
+  .popup-meta { color: var(--muted); font-size: 11px; }
+
+  /* Accuracy circle */
+  .leaflet-interactive.accuracy-circle {
+    stroke: var(--gps) !important;
+    fill: var(--gps) !important;
+    fill-opacity: 0.08 !important;
+    stroke-opacity: 0.4 !important;
+  }
+
+  /* Toast */
+  #toast {
+    position: fixed;
+    bottom: calc(env(safe-area-inset-bottom, 16px) + 100px);
+    left: 50%; transform: translateX(-50%) translateY(20px);
+    background: rgba(30,45,69,0.95);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 8px 18px;
+    font-size: 13px;
+    white-space: nowrap;
+    z-index: 300;
+    opacity: 0;
+    transition: all 0.3s;
+    pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* Overlay backdrop */
+  #overlay-backdrop {
+    position: fixed; inset: 0; z-index: 199;
+    background: rgba(0,0,0,0.5);
+    display: none;
+  }
+  #overlay-backdrop.show { display: block; }
+
+  /* Range slider */
+  input[type=range] {
+    width: 100%; accent-color: var(--accent);
+    margin: 8px 0;
+  }
+</style>
+</head>
+<body>
+
+<!-- Loading screen -->
+<div id="loading">
+  <div style="font-size:42px">📷</div>
+  <div class="spinner"></div>
+  <div class="loading-title">Flock Watch</div>
+  <div class="loading-sub" id="loading-msg">Initializing map…</div>
+</div>
+
+<!-- Map -->
+<div id="map"></div>
+
+<!-- Toast -->
+<div id="toast" id="toast"></div>
+
+<!-- Top HUD -->
+<div id="hud-top">
+  <div id="title-bar">
+    <div class="logo-icon">📡</div>
+    <div class="title-text">
+      <h1>FLOCK WATCH</h1>
+      <p id="status-text">Waiting for GPS…</p>
+    </div>
+    <div id="status-dot"></div>
+  </div>
+</div>
+
+<!-- Stats bar -->
+<div id="stats-bar">
+  <div class="stats-row">
+    <div class="stat-chip">
+      <div class="val" id="cam-count">–</div>
+      <div class="lbl">Cameras</div>
+    </div>
+    <div class="stat-chip nearby">
+      <div class="val" id="nearby-count">–</div>
+      <div class="lbl">Within ¼mi</div>
+    </div>
+    <div class="stat-chip speed">
+      <div class="val" id="speed-val">–</div>
+      <div class="lbl">mph</div>
+    </div>
+    <div class="stat-chip">
+      <div class="val" id="accuracy-val">–</div>
+      <div class="lbl">GPS ft</div>
+    </div>
+  </div>
+</div>
+
+<!-- Proximity alert -->
+<div id="proximity-alert">
+  <div class="alert-icon" id="alert-icon">⚠️</div>
+  <div class="alert-text">
+    <strong id="alert-title">Camera Nearby</strong>
+    <span id="alert-sub">Approaching Flock ALPR</span>
+  </div>
+</div>
+
+<!-- Bottom controls -->
+<div id="controls">
+  <div class="controls-row">
+    <div class="ctrl-btn" id="btn-info" onclick="toggleInfo()">
+      <div class="icon">ℹ️</div>
+      <div>About</div>
+    </div>
+    <div class="ctrl-btn primary" id="btn-gps" onclick="startTracking()">
+      <div class="icon">📍</div>
+      <div id="btn-gps-lbl">Start GPS</div>
+    </div>
+    <div class="ctrl-btn" id="btn-refresh" onclick="refreshCameras()">
+      <div class="icon">🔄</div>
+      <div>Refresh</div>
+    </div>
+    <div class="ctrl-btn" id="btn-center" onclick="centerOnUser()" style="display:none">
+      <div class="icon">🎯</div>
+      <div>Center</div>
+    </div>
+  </div>
+</div>
+
+<!-- Camera detail panel -->
+<div id="overlay-backdrop" onclick="closeAllPanels()"></div>
+<div id="camera-panel">
+  <div class="panel-handle"></div>
+  <div class="panel-header">
+    <div class="cam-icon-lg">📷</div>
+    <div>
+      <div class="panel-title" id="cp-title">Flock ALPR Camera</div>
+      <div class="panel-subtitle" id="cp-sub">License Plate Reader</div>
+    </div>
+    <div class="panel-close" onclick="closeAllPanels()">✕</div>
+  </div>
+  <div class="detail-row">
+    <div class="detail-chip">
+      <div class="d-label">Distance</div>
+      <div class="d-value" id="cp-dist">–</div>
+    </div>
+    <div class="detail-chip">
+      <div class="d-label">Bearing</div>
+      <div class="d-value" id="cp-bearing">–</div>
+    </div>
+  </div>
+  <div class="detail-row">
+    <div class="detail-chip">
+      <div class="d-label">Operator</div>
+      <div class="d-value" id="cp-op">Unknown</div>
+    </div>
+    <div class="detail-chip">
+      <div class="d-label">Type</div>
+      <div class="d-value" id="cp-type">ALPR</div>
+    </div>
+  </div>
+  <div class="detail-row">
+    <div class="detail-chip" style="flex:none;width:100%">
+      <div class="d-label">Coordinates</div>
+      <div class="d-value" id="cp-coords" style="font-size:12px;font-family:monospace">–</div>
+    </div>
+  </div>
+</div>
+
+<!-- Info panel -->
+<div id="info-panel">
+  <div class="panel-handle"></div>
+  <div class="panel-header">
+    <div class="cam-icon-lg">📡</div>
+    <div>
+      <div class="panel-title">About Flock Watch</div>
+      <div class="panel-subtitle">ALPR Awareness Tool</div>
+    </div>
+    <div class="panel-close" onclick="closeAllPanels()">✕</div>
+  </div>
+
+  <div class="info-section">
+    <h3>Data Sources</h3>
+    <div class="info-row">
+      <span class="ikey">Camera data</span>
+      <span class="ival">OpenStreetMap / DeFlock.me</span>
+    </div>
+    <div class="info-row">
+      <span class="ikey">Map tiles</span>
+      <span class="ival">OpenStreetMap</span>
+    </div>
+    <div class="info-row">
+      <span class="ikey">GPS</span>
+      <span class="ival">Device sensor</span>
+    </div>
+  </div>
+
+  <div class="info-section">
+    <h3>Alert Radius</h3>
+    <div style="padding:4px 0">
+      <input type="range" id="alert-radius-slider" min="50" max="500" value="200" step="25" oninput="updateAlertRadius(this.value)">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
+        <span>50m</span>
+        <span id="radius-label">200m alert radius</span>
+        <span>500m</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="info-section">
+    <h3>What Are Flock Cameras?</h3>
+    <p style="font-size:13px;color:var(--muted);line-height:1.6">
+      Flock Safety cameras are Automated License Plate Readers (ALPRs) deployed in over 5,000 US communities. They photograph every passing vehicle's plate, logging location and timestamp. Camera locations shown here are sourced from community-mapped public data on OpenStreetMap via DeFlock.me.
+    </p>
+  </div>
+
+  <div class="info-section">
+    <h3>Legend</h3>
+    <div class="info-row">
+      <span class="ikey">🟠 Orange circle</span>
+      <span class="ival">Flock ALPR camera</span>
+    </div>
+    <div class="info-row">
+      <span class="ikey">🔴 Red pulse</span>
+      <span class="ival">Camera within alert radius</span>
+    </div>
+    <div class="info-row">
+      <span class="ikey">🔵 Blue dot</span>
+      <span class="ival">Your location</span>
+    </div>
+  </div>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════════
+//  STATE
+// ════════════════════════════════════════════════════════════
+const state = {
+  map: null,
+  userPos: null,
+  userMarker: null,
+  accuracyCircle: null,
+  cameraMarkers: [],
+  cameras: [],
+  tracking: false,
+  watchId: null,
+  alertRadius: 200,      // metres
+  lastAlertTime: 0,
+  centreOnUser: true,
+};
+
+// ════════════════════════════════════════════════════════════
+//  MAP INIT
+// ════════════════════════════════════════════════════════════
+function initMap() {
+  state.map = L.map('map', {
+    center: [37.8, -96],
+    zoom: 4,
+    zoomControl: false,
+    attributionControl: true,
+  });
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap contributors',
+    maxZoom: 19,
+  }).addTo(state.map);
+
+  state.map.on('dragstart', () => { state.centreOnUser = false; });
+
+  setTimeout(() => {
+    document.getElementById('loading').classList.add('hidden');
+  }, 800);
+}
+
+// ════════════════════════════════════════════════════════════
+//  GPS TRACKING
+// ════════════════════════════════════════════════════════════
+function startTracking() {
+  if (state.tracking) {
+    stopTracking();
+    return;
+  }
+
+  if (!navigator.geolocation) {
+    showToast('GPS not available on this device');
+    return;
+  }
+
+  setStatus('loading', 'Acquiring GPS…');
+  document.getElementById('btn-gps-lbl').textContent = 'Stop GPS';
+  document.getElementById('btn-gps').classList.add('tracking');
+  document.getElementById('btn-center').style.display = '';
+  state.tracking = true;
+  state.centreOnUser = true;
+
+  state.watchId = navigator.geolocation.watchPosition(
+    onGPSSuccess,
+    onGPSError,
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+  );
+}
+
+function stopTracking() {
+  if (state.watchId !== null) {
+    navigator.geolocation.clearWatch(state.watchId);
+    state.watchId = null;
+  }
+  state.tracking = false;
+  document.getElementById('btn-gps-lbl').textContent = 'Start GPS';
+  document.getElementById('btn-gps').classList.remove('tracking');
+  setStatus('idle', 'GPS stopped');
+  document.getElementById('speed-val').textContent = '–';
+}
+
+function onGPSSuccess(pos) {
+  const { latitude: lat, longitude: lng, accuracy, speed } = pos.coords;
+  state.userPos = { lat, lng };
+
+  // Update GPS dot
+  if (!state.userMarker) {
+    const icon = L.divIcon({
+      className: '',
+      html: '<div class="gps-marker-inner"></div>',
+      iconSize: [16, 16],
+      iconAnchor: [8, 8],
+    });
+    state.userMarker = L.marker([lat, lng], { icon, zIndexOffset: 1000 }).addTo(state.map);
+    state.accuracyCircle = L.circle([lat, lng], { radius: accuracy, className: 'accuracy-circle' }).addTo(state.map);
+
+    // Load cameras around first fix
+    loadCamerasAround(lat, lng);
+
+  } else {
+    state.userMarker.setLatLng([lat, lng]);
+    state.accuracyCircle.setLatLng([lat, lng]);
+    state.accuracyCircle.setRadius(accuracy);
+  }
+
+  if (state.centreOnUser) {
+    const zoom = state.map.getZoom() < 14 ? 15 : state.map.getZoom();
+    state.map.setView([lat, lng], zoom, { animate: true });
+  }
+
+  // Stats
+  const speedMph = speed != null ? (speed * 2.237).toFixed(0) : '–';
+  const accuracyFt = (accuracy * 3.281).toFixed(0);
+  document.getElementById('speed-val').textContent = speedMph;
+  document.getElementById('accuracy-val').textContent = accuracyFt;
+  setStatus('active', `GPS active · ${accuracyFt}ft accuracy`);
+
+  // Proximity check
+  checkProximity();
+
+  // Reload cameras if moved far enough
+  if (state.cameras.length === 0) {
+    loadCamerasAround(lat, lng);
+  }
+}
+
+function onGPSError(err) {
+  setStatus('error', 'GPS error: ' + err.message);
+  showToast('⚠️ ' + err.message);
+}
+
+function centerOnUser() {
+  state.centreOnUser = true;
+  if (state.userPos) {
+    state.map.setView([state.userPos.lat, state.userPos.lng], 16, { animate: true });
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  CAMERA DATA  (OpenStreetMap Overpass API)
+// ════════════════════════════════════════════════════════════
+let loadingCameras = false;
+
+async function loadCamerasAround(lat, lng) {
+  if (loadingCameras) return;
+  loadingCameras = true;
+  setStatus('loading', 'Fetching camera data…');
+
+  const radiusM = 8000; // 8 km radius
+
+  // Overpass QL: nodes tagged as Flock Safety ALPR cameras
+  const query = `
+[out:json][timeout:25];
+(
+  node["manufacturer"="Flock Safety"](around:${radiusM},${lat},${lng});
+  node["surveillance:type"="ALPR"]["manufacturer"~"Flock",i](around:${radiusM},${lat},${lng});
+  node["surveillance:type"="ALPR"]["name"~"Flock",i](around:${radiusM},${lat},${lng});
+  node["camera:type"="fixed"]["manufacturer"~"Flock",i](around:${radiusM},${lat},${lng});
+);
+out body;`;
+
+  try {
+    const url = 'https://overpass-api.de/api/interpreter';
+    const resp = await fetch(url, {
+      method: 'POST',
+      body: 'data=' + encodeURIComponent(query),
+    });
+    const data = await resp.json();
+    renderCameras(data.elements || []);
+    setStatus('active', `Loaded ${data.elements.length} cameras`);
+    showToast(`📷 ${data.elements.length} Flock cameras loaded`);
+  } catch (e) {
+    // Fallback: try without manufacturer filter (broader ALPR search)
+    try {
+      await loadCamerasFallback(lat, lng, radiusM);
+    } catch (e2) {
+      setStatus('error', 'Could not load camera data');
+      showToast('Could not fetch cameras — check connection');
+    }
+  } finally {
+    loadingCameras = false;
+  }
+}
+
+async function loadCamerasFallback(lat, lng, radiusM) {
+  const query = `
+[out:json][timeout:25];
+(
+  node["surveillance:type"="ALPR"](around:${radiusM},${lat},${lng});
+  node["man_made"="surveillance"]["camera:type"="fixed"](around:${radiusM},${lat},${lng});
+);
+out body;`;
+
+  const resp = await fetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    body: 'data=' + encodeURIComponent(query),
+  });
+  const data = await resp.json();
+  const flock = (data.elements || []).filter(el => {
+    const tags = el.tags || {};
+    return Object.values(tags).some(v => v.toLowerCase().includes('flock'));
+  });
+  renderCameras(flock.length > 0 ? flock : data.elements || []);
+  showToast(`📷 ${data.elements.length} ALPR cameras loaded`);
+}
+
+function renderCameras(elements) {
+  // Clear old markers
+  state.cameraMarkers.forEach(m => state.map.removeLayer(m));
+  state.cameraMarkers = [];
+  state.cameras = elements;
+
+  elements.forEach(el => {
+    if (!el.lat || !el.lon) return;
+    const tags = el.tags || {};
+    const operator = tags.operator || tags.name || tags['operator:en'] || 'Unknown';
+    const camType  = tags['surveillance:type'] || 'ALPR';
+    const mfg      = tags.manufacturer || 'Flock Safety';
+    const direction= tags['camera:direction'] || tags['direction'] || '';
+
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="flock-marker" id="cam-${el.id}">📷</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+    });
+
+    const marker = L.marker([el.lat, el.lon], { icon })
+      .addTo(state.map)
+      .on('click', () => showCameraDetail(el, marker));
+
+    marker._cameraData = { el, operator, camType, mfg, direction };
+    state.cameraMarkers.push(marker);
+  });
+
+  document.getElementById('cam-count').textContent = elements.length;
+  checkProximity();
+}
+
+async function refreshCameras() {
+  if (!state.userPos) {
+    showToast('Start GPS first to load local cameras');
+    return;
+  }
+  state.cameras = [];
+  await loadCamerasAround(state.userPos.lat, state.userPos.lng);
+}
+
+// ════════════════════════════════════════════════════════════
+//  PROXIMITY CHECKING
+// ════════════════════════════════════════════════════════════
+function checkProximity() {
+  if (!state.userPos || state.cameras.length === 0) return;
+
+  let nearCount = 0;
+  let closestDist = Infinity;
+  let closestCam = null;
+
+  state.cameras.forEach((cam, i) => {
+    if (!cam.lat || !cam.lon) return;
+    const dist = haversine(state.userPos.lat, state.userPos.lng, cam.lat, cam.lon);
+
+    const marker = state.cameraMarkers[i];
+    if (marker) {
+      const el = document.getElementById(`cam-${cam.id}`);
+      if (el) {
+        el.classList.toggle('near', dist <= state.alertRadius);
+      }
+    }
+
+    if (dist <= state.alertRadius) {
+      nearCount++;
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestCam = cam;
+      }
+    }
+  });
+
+  document.getElementById('nearby-count').textContent = nearCount;
+
+  const alertEl = document.getElementById('proximity-alert');
+  if (nearCount > 0 && closestCam) {
+    const distFt = (closestDist * 3.281).toFixed(0);
+    const isCritical = closestDist < 80;
+
+    alertEl.className = 'show' + (isCritical ? ' danger' : '');
+    document.getElementById('alert-icon').textContent = isCritical ? '🚨' : '⚠️';
+    document.getElementById('alert-title').textContent = isCritical
+      ? `ALPR Camera ${distFt}ft Away`
+      : `Camera Within Range`;
+    document.getElementById('alert-sub').textContent =
+      `${nearCount} Flock camera${nearCount > 1 ? 's' : ''} within ${state.alertRadius}m — closest ${distFt}ft`;
+
+    // Vibrate on new alert (iOS requires user gesture first, best effort)
+    const now = Date.now();
+    if (now - state.lastAlertTime > 10000 && isCritical) {
+      try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch {}
+      state.lastAlertTime = now;
+    }
+  } else {
+    alertEl.className = '';
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  CAMERA DETAIL PANEL
+// ════════════════════════════════════════════════════════════
+function showCameraDetail(el, marker) {
+  const data = marker._cameraData;
+  const tags = el.tags || {};
+
+  document.getElementById('cp-title').textContent = data.mfg + ' Camera';
+  document.getElementById('cp-sub').textContent = data.operator !== 'Unknown'
+    ? `Operated by ${data.operator}` : 'ALPR License Plate Reader';
+  document.getElementById('cp-op').textContent = data.operator;
+  document.getElementById('cp-type').textContent = data.camType.toUpperCase();
+  document.getElementById('cp-coords').textContent = `${el.lat.toFixed(6)}, ${el.lon.toFixed(6)}`;
+
+  if (state.userPos) {
+    const dist = haversine(state.userPos.lat, state.userPos.lng, el.lat, el.lon);
+    const distFt = (dist * 3.281).toFixed(0);
+    const distMi = (dist / 1609).toFixed(2);
+    document.getElementById('cp-dist').textContent = dist < 500 ? `${distFt}ft` : `${distMi}mi`;
+
+    const bearing = getBearing(state.userPos.lat, state.userPos.lng, el.lat, el.lon);
+    document.getElementById('cp-bearing').textContent = degToCompass(bearing) + ` (${bearing.toFixed(0)}°)`;
+  } else {
+    document.getElementById('cp-dist').textContent = 'GPS needed';
+    document.getElementById('cp-bearing').textContent = '–';
+  }
+
+  document.getElementById('overlay-backdrop').classList.add('show');
+  document.getElementById('camera-panel').classList.add('open');
+}
+
+// ════════════════════════════════════════════════════════════
+//  INFO PANEL
+// ════════════════════════════════════════════════════════════
+function toggleInfo() {
+  const panel = document.getElementById('info-panel');
+  const backdrop = document.getElementById('overlay-backdrop');
+  if (panel.classList.contains('open')) {
+    closeAllPanels();
+  } else {
+    backdrop.classList.add('show');
+    panel.classList.add('open');
+  }
+}
+
+function closeAllPanels() {
+  document.getElementById('camera-panel').classList.remove('open');
+  document.getElementById('info-panel').classList.remove('open');
+  document.getElementById('overlay-backdrop').classList.remove('show');
+}
+
+// ════════════════════════════════════════════════════════════
+//  SETTINGS
+// ════════════════════════════════════════════════════════════
+function updateAlertRadius(val) {
+  state.alertRadius = parseInt(val);
+  document.getElementById('radius-label').textContent = `${val}m alert radius`;
+  checkProximity();
+}
+
+// ════════════════════════════════════════════════════════════
+//  UI HELPERS
+// ════════════════════════════════════════════════════════════
+function setStatus(type, text) {
+  const dot = document.getElementById('status-dot');
+  dot.className = type === 'active' ? 'active' : type === 'loading' ? 'loading' : type === 'error' ? 'error' : '';
+  document.getElementById('status-text').textContent = text;
+}
+
+let toastTimeout;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => t.classList.remove('show'), 3000);
+}
+
+// ════════════════════════════════════════════════════════════
+//  GEO MATH
+// ════════════════════════════════════════════════════════════
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371000; // metres
+  const φ1 = lat1 * Math.PI / 180;
+  const φ2 = lat2 * Math.PI / 180;
+  const Δφ = (lat2 - lat1) * Math.PI / 180;
+  const Δλ = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(Δφ/2)**2 + Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+
+function getBearing(lat1, lon1, lat2, lon2) {
+  const φ1 = lat1 * Math.PI / 180;
+  const φ2 = lat2 * Math.PI / 180;
+  const Δλ = (lon2 - lon1) * Math.PI / 180;
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x = Math.cos(φ1)*Math.sin(φ2) - Math.sin(φ1)*Math.cos(φ2)*Math.cos(Δλ);
+  return ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+}
+
+function degToCompass(deg) {
+  const dirs = ['N','NE','E','SE','S','SW','W','NW'];
+  return dirs[Math.round(deg / 45) % 8];
+}
+
+// ════════════════════════════════════════════════════════════
+//  BOOT
+// ════════════════════════════════════════════════════════════
+window.addEventListener('load', () => {
+  initMap();
+  setStatus('idle', 'Tap "Start GPS" to begin');
+});
+</script>
+</body>
+</html>
